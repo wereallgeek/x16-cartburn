@@ -21,6 +21,18 @@ Lots of iterations later, this is the commandline I used for the build:
 
 java -jar C:\sware\kickc\jar\kickc-0.8.6.jar -I ..\x16-code\x16-inc -I C:\Projects\GitHub\kickc\src\main\kc\include -L ..\x16-code\x16-lib -L C:\Projects\GitHub\kickc\src\main\kc\lib -F C:\Projects\GitHub\kickc\src\main\fragment -P C:\Projects\GitHub\kickc\src\main\kc\target -t cx16 -Ocoalesce -odir build src\cx16-cartburn.c -a -o CX16-CARTBURN.PRG
 
+
+## Screenshots
+<p align="center">
+  <img src="https://raw.githubusercontent.com/wereallgeek/x16-cartburn/main/images/CARTBURN-1.jpg">
+</p>
+
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/wereallgeek/x16-cartburn/main/images/CARTBURN-2.jpg">
+</p>
+
+
 ## Status: compiled, tested for ROM1 carts
 
 This software ahs been tested on my own OtterX X16 with my own X16 cartridges.
