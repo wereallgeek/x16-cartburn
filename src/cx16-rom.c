@@ -1,18 +1,11 @@
 /**
  * @file cx16-rom.c
- * 
- * @author Wavicle from CX16 community (https://gist.github.com/jburks) -- Advice and outline of the ROM update logic & overall support and test assistance of this program.
- * @author MooingLemur from CX16 community (https://github.com/mooinglemur) -- Advice and outline of the main SPI and W25Q16 update logic, and supply of new VERA firmware.
- * @author Stefan Jakobsson from CX16 community (https://github.com/stefan-b-jakobsson) -- Advice and outline of the SMC update logic, SMC firmware and bootloader and creation of SMC firmware.
- * @author Sven Van de Velde from CX16 community (https://github.com/FlightControl-User) -- Creation of this program, under the strong expertise by the people above.
- * 
- * @brief COMMANDER X16 UPDATE TOOL ROM FIRMWARE UPDATE ROUTINES
  *
- * @version 2.0
- * @date 2023-09-21
+ * @brief COMMANDER X16 CARTRIDGE BURN UTILITY - ROM BURN ROUTINES
  *
- * @copyright Copyright (c) 2023
- *
+ * Derived from the x16-flash update utility (GPL-3.0), see cx16-defines.h for the authors.
+ * Only the ROM chips 1 .. 7 of a ROM expansion cartridge are detected and written.
+ * The main CX16 ROM (ROM0, addresses below 0x80000) is never written.
  */
 
 
@@ -27,71 +20,25 @@
 unsigned char rom_device_ids[8] = {0};
 unsigned char* rom_device_names[8] = {0};
 unsigned char* rom_size_strings[8] = {0};
-unsigned char rom_release_text[8*13];
-unsigned char rom_release[8];
-unsigned char rom_prefix[8];
-unsigned char rom_github[8*8];
 unsigned char rom_manufacturer_ids[8] = {0};
 unsigned long rom_sizes[8] = {0};
 unsigned long file_sizes[8] = {0};
-unsigned char rom_file_github[8*8];
-unsigned char rom_file_release[8];
-
+unsigned char rom_file_names[8*ROM_FILE_NAME_LEN];  // The (raw DOS) file name selected for each ROM chip.
 
 /**
- * @brief Calculate the correct ROM release number.
- * The 2's complement is taken if bit 7 is set of the release number.
- * 
- * @param release The raw release number.
- * @return unsigned char The release potentially taken 2's complement.
+ * @brief Set the default (not detected) values of all the chips.
+ * ROM0 is set to UNKNOWN and is never detected, so it is never considered by any other routine.
+ * This routine is resident, so that the strings stay available when the ROM files are loaded in RAM.
  */
-unsigned char rom_get_release(unsigned char release) {
-    if(release & 0x80) { // If bit 7 of the release is set, then the release is a preview.
-        release = ~release + 1; // We take 2's complement to calculate the preview release.
+void rom_defaults() {
+    for(unsigned char rom_chip = 0; rom_chip < 8; rom_chip++) {
+        rom_device_ids[rom_chip] = UNKNOWN;
+        rom_manufacturer_ids[rom_chip] = 0;
+        rom_device_names[rom_chip] = "----";
+        rom_size_strings[rom_chip] = "000";
+        rom_sizes[rom_chip] = 0;
+        file_sizes[rom_chip] = 0;
     }
-    return release;
-}
-
-/**
- * @brief Determine the prefix of the ROM release number.
- * If the version is 0xFF or bit 7 of the version is set, then the release is a preview.
- * 
- * @param rom_chip The ROM chip to calculate the release.
- * @param release The release potentially taken 2's complement.
- * @return unsigned char 'r' if the release is official, 'p' if the release is inofficial of 0xFF.
- */
-unsigned char rom_get_prefix(unsigned char release) {
-    unsigned char prefix = 'r'; // By default, the ROM is considered an official release.
-    if(release == 0xFF) // If the release is 0xFF, then the release is a preview.
-        prefix = 'p'; // Then the release is inofficial.
-    if(release & 0x80) { // If bit 7 of the release is set, then the release is a preview.
-        prefix = 'p';
-    }
-    return prefix;
-}
-
-
-/**
- * @brief Copy the github commit_id only if the commit_id contains hexadecimal characters. 
- * 
- * @param commit_id The target commit_id.
- * @param from The source ptr in ROM or RAM.
- */
-void rom_get_github_commit_id(unsigned char* commit_id, unsigned char* from) {
-    bool commit_id_ok = true;
-    for(unsigned char c=0; c<7; c++) {
-        unsigned char ch = from[c];
-        if(!(ch >= 48 && ch <= 48+9 || ch >= 65 && ch <= 65+26))
-            commit_id_ok = false;
-    }
-    if(commit_id_ok)
-        strncpy(commit_id, from, 7);
-    else
-        *commit_id = '\0';
-}
-
-void rom_get_version_text(unsigned char* release_info, unsigned char prefix, unsigned char release, unsigned char* github) {
-    sprintf(release_info, "%c%u %s", prefix, release, github);
 }
 
 /**
@@ -115,8 +62,6 @@ brom_ptr_t rom_ptr(unsigned long address) {
  */
 unsigned char rom_bank(unsigned long address) { 
 
-    // address = address & ROM_BANK_MASK; // not needed.s
-
     unsigned int bank_unshifted = MAKEWORD(BYTE2(address),BYTE1(address)) << 2;
     unsigned char bank = BYTE1(bank_unshifted); 
     return bank; 
@@ -128,7 +73,6 @@ unsigned char rom_bank(unsigned long address) {
  * @brief Read a byte from the ROM using the 22 bit address.
  * The lower 14 bits of the 22 bit ROM address are transformed into the **ptr_rom** 16 bit ROM address.
  * The higher 8 bits of the 22 bit ROM address are transformed into the **bank_rom** 8 bit bank number.
- * **bank_ptr* is used to set the bank using ZP $01.  **ptr_rom** is used to read the byte.
  *
  * @param address The 22 bit ROM address.
  * @return unsigned char The byte read from the ROM.
@@ -146,12 +90,16 @@ unsigned char rom_read_byte(unsigned long address) {
  * @brief Write a byte to the ROM using the 22 bit address.
  * The lower 14 bits of the 22 bit ROM address are transformed into the **ptr_rom** 16 bit ROM address.
  * The higher 8 bits of the 22 bit ROM address are transformed into the **bank_rom** 8 bit bank number.
- * **bank_ptr* is used to set the bank using ZP $01.  **ptr_rom** is used to write the byte into the ROM.
+ *
+ * SAFETY: any write below ROM_WRITE_MIN (0x80000, the main CX16 ROM) is silently refused.
  *
  * @param address The 22 bit ROM address.
  * @param value The byte value to be written.
  */
 void rom_write_byte(unsigned long address, unsigned char value) {
+    if(address < ROM_WRITE_MIN) {
+        return;
+    }
     brom_bank_t bank_rom = rom_bank((unsigned long)address);
     brom_ptr_t ptr_rom = rom_ptr((unsigned long)address);
 
@@ -160,13 +108,10 @@ void rom_write_byte(unsigned long address, unsigned char value) {
 }
 
 /**
- * @brief Verify a byte with the flashed ROM using the 22 bit rom address.
- * The lower 14 bits of the 22 bit ROM address are transformed into the **ptr_rom** 16 bit ROM address.
- * The higher 8 bits of the 22 bit ROM address are transformed into the **bank_rom** 8 bit bank number.
- * **bank_ptr* is used to set the bank using ZP $01.  **ptr_rom** is used to write the byte into the ROM.
+ * @brief Compare a byte of the ROM with a value.
  *
- * @param address The 22 bit ROM address.
- * @param value The byte value to be written.
+ * @param ptr_rom The 16 bit ROM pointer.
+ * @param value The byte value to compare with.
  */
 unsigned char rom_byte_compare(brom_ptr_t ptr_rom, unsigned char value) {
 
@@ -255,18 +200,15 @@ unsigned char rom_byte_compare(brom_ptr_t ptr_rom, unsigned char value) {
 #endif
 }
 
-
-
-
+/**
+ * @brief Detect the ROM chips of the cartridge (ROM1 .. ROM7).
+ * The detection starts at address 0x80000: the main CX16 ROM (ROM0) is not touched.
+ */
 void rom_detect() {
 
-    unsigned char rom_chip = 0;
+    unsigned char rom_chip = 1;
 
-    // Ensure the ROM is set to BASIC.
-    // bank_set_brom(4);
-
-
-    for (unsigned long rom_detect_address = 0; rom_detect_address < 8 * 0x80000; rom_detect_address += 0x80000) {
+    for (unsigned long rom_detect_address = 0x80000; rom_detect_address < 8 * 0x80000; rom_detect_address += 0x80000) {
 
         rom_manufacturer_ids[rom_chip] = 0;
         rom_device_ids[rom_chip] = 0;
@@ -277,11 +219,7 @@ void rom_detect() {
         rom_device_ids[rom_chip] = rom_read_byte(rom_detect_address + 1);
         rom_unlock(rom_detect_address + 0x05555, 0xF0);
 #else
-        // Simulate that there is one chip onboard and 2 chips on the isa card.
-        if (rom_detect_address == 0x0) {
-            rom_manufacturer_ids[rom_chip] = 0x9f;
-            rom_device_ids[rom_chip] = SST39SF040;
-        }
+        // Simulate 3 chips on the cartridge.
         if (rom_detect_address == 0x80000) {
             rom_manufacturer_ids[rom_chip] = 0x9f;
             rom_device_ids[rom_chip] = SST39SF040;
@@ -294,21 +232,10 @@ void rom_detect() {
             rom_manufacturer_ids[rom_chip] = 0x9f;
             rom_device_ids[rom_chip] = SST39SF010A;
         }
-        if (rom_detect_address == 0x200000) {
-            rom_manufacturer_ids[rom_chip] = 0x9f;
-            rom_device_ids[rom_chip] = SST39SF040;
-        }
-        if (rom_detect_address == 0x280000) {
-            rom_manufacturer_ids[rom_chip] = 0x9f;
-            rom_device_ids[rom_chip] = SST39SF040;
-        }
 #endif
 
         // Ensure the ROM is set to BASIC.
         bank_set_brom(4);
-
-        // gotoxy(rom_chip*3+40, 1);
-        // printf("%02x", rom_device_ids[rom_chip]);
 
         switch (rom_device_ids[rom_chip]) {
         case SST39SF010A:
@@ -335,20 +262,23 @@ void rom_detect() {
             break;
         }
 
-
         rom_chip++;
     }
 
 }
 
 /**
- * @brief Calculates the 22 bit ROM size from the 8 bit ROM banks.
- * The ROM size is calcuated by taking the 8 bits and shifing those 14 bits to the left (bit 21-14).
- *
- * @param rom_bank The 8 bit ROM banks.
- * @return unsigned long The resulting 22 bit ROM address.
+ * @brief Count the detected cartridge ROM chips.
  */
-unsigned long rom_size(unsigned char rom_banks) { return ((unsigned long)(rom_banks)) << 14; }
+unsigned char rom_detected_count() {
+    unsigned char count = 0;
+    for(unsigned char rom_chip = 1; rom_chip < 8; rom_chip++) {
+        if(rom_device_ids[rom_chip] != UNKNOWN) {
+            count++;
+        }
+    }
+    return count;
+}
 
 /**
  * @brief Calculates the 22 bit ROM address from the 8 bit ROM bank.
@@ -359,19 +289,21 @@ unsigned long rom_size(unsigned char rom_banks) { return ((unsigned long)(rom_ba
  */
 /* inline */ unsigned long rom_address_from_bank(unsigned char rom_bank) { return ((unsigned long)(rom_bank)) << 14; }
 
-
-unsigned char* rom_file(unsigned char rom_chip) {
-    static char* file_rom_cx16 = "ROM.BIN";
-    static char* file_rom_card = "ROMn.BIN";
-    if(rom_chip) {
-        file_rom_card[3] = '0'+rom_chip;
-        return file_rom_card;
-    } else {
-        return file_rom_cx16;
-    }
-    return NULL;
-}
-
+/**
+ * @brief Read a file into the (banked) RAM, or only check its size.
+ *
+ * With STATUS_CHECKING the file is read into a small buffer and nothing is kept, but the file is read
+ * until the end (or until it is known to be larger than the chip), so that the exact size is returned.
+ * With STATUS_READING the file is read into RAM from $7800 and high RAM bank 1 onwards, up to the chip size.
+ * The version of the file is NOT validated.
+ *
+ * @param rom_chip The ROM chip, 1 to 7.
+ * @param file The raw DOS file name, as returned by the directory.
+ * @param info_status STATUS_CHECKING or STATUS_READING.
+ * @param brom_bank_start The first ROM bank of the chip.
+ * @param rom_size The size of the chip.
+ * @return unsigned long The amount of bytes read, 0 when the file can't be read.
+ */
 unsigned long rom_read(
         unsigned char rom_chip, unsigned char* file,
         unsigned char info_status,
@@ -394,50 +326,39 @@ unsigned long rom_read(
         rom_action_text = "Checking";
     }
 
+    char file_text[32];
+    util_name_text(file_text, file, 24);
 
     unsigned long rom_address = rom_address_from_bank(brom_bank_start);
     unsigned long rom_file_size = 0; /// Holds the amount of bytes actually read in the memory to be flashed.
 
-    unsigned int rom_row_current = 0;
-    unsigned char rom_release;
-    unsigned char rom_github[6];
+    // When checking, we read one byte more than the chip size, so that a file that is too large is detected.
+    unsigned long rom_read_limit = rom_size;
+    if(info_status == STATUS_CHECKING) {
+        rom_read_limit = rom_size + 1;
+    }
 
-    sprintf(info_text, "Opening %s from SD card ...", file);
+    unsigned int rom_row_current = 0;
+
+    sprintf(info_text, "Opening %s from SD card ...", file_text);
     display_action_text(info_text);
 
-    FILE *fp = fopen(file, "r");
-    if (fp) {
+    if (util_file_open(file)) {
 
         gotoxy(x, y);
-        while (rom_file_size < rom_size) {
+        while (rom_file_size < rom_read_limit) {
 
             if(info_status == STATUS_CHECKING) {
                 rom_bram_ptr = (bram_ptr_t)0x0400; // When we check the file, we don't read in RAM yet.
             }
 
-            display_action_text_reading(rom_action_text, file, rom_file_size, rom_size, rom_bram_bank, rom_bram_ptr);
-
-            if (!(rom_address % 0x04000)) {
-                brom_bank_start++;
-            }
-
-            // __DEBUG
+            display_action_text_reading(rom_action_text, file_text, rom_file_size, rom_size, rom_bram_bank, rom_bram_ptr);
 
             bank_set_bram(rom_bram_bank);
 
-            unsigned int rom_package_read = fgets(rom_bram_ptr, ROM_PROGRESS_CELL, fp); // this will load b bytes from the rom.bin file or less if EOF is reached.
+            unsigned int rom_package_read = util_file_read(rom_bram_ptr, ROM_PROGRESS_CELL); // this will load b bytes from the file or less if EOF is reached.
             if (!rom_package_read) {
                 break;
-            }
-
-            // Get the github and release from the file ...
-            if(info_status == STATUS_CHECKING) {
-                if(rom_file_size == 0x0) {
-                    rom_get_github_commit_id(&rom_file_github[rom_chip*8], (char*)0x0400);
-                }
-                if(rom_file_size == 0x3E00) {
-                    rom_file_release[rom_chip] = *((char*)(0x0400+0x0180));
-                }
             }
 
             if (rom_row_current == ROM_PROGRESS_ROW) {
@@ -463,7 +384,7 @@ unsigned long rom_read(
                 rom_bram_bank = 1; // This is required to continue the reading into bram from bank 1.
             }
         }
-        fclose(fp);
+        util_file_close();
     }
 
     return rom_file_size;
@@ -712,4 +633,3 @@ unsigned long rom_flash(
 
     return flash_errors;
 }
-

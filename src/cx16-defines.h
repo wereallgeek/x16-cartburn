@@ -1,18 +1,16 @@
 /**
  * @file cx16-defines.h
- * 
- * @author Wavicle from CX16 community (https://gist.github.com/jburks) -- Advice and outline of the ROM update logic & overall support and test assistance of this program.
- * @author MooingLemur from CX16 community (https://github.com/mooinglemur) -- Advice and outline of the main SPI and W25Q16 update logic, and supply of new VERA firmware.
- * @author Stefan Jakobsson from CX16 community (https://github.com/stefan-b-jakobsson) -- Advice and outline of the SMC update logic, SMC firmware and bootloader and creation of SMC firmware.
- * @author Sven Van de Velde from CX16 community (https://github.com/FlightControl-User) -- Creation of this program, under the strong expertise by the people above.
- * 
- * @brief COMMANDER X16 GLOBAL DEFINES AND CONDITIONAL COMPILE
  *
- * @version 3.0
- * @date 2023-10-15
+ * @brief COMMANDER X16 CARTRIDGE BURN UTILITY - GLOBAL DEFINES AND CONDITIONAL COMPILE
  *
- * @copyright Copyright (c) 2023
+ * Derived from the x16-flash update utility (GPL-3.0):
+ * @author Wavicle from CX16 community (https://gist.github.com/jburks) -- Advice and outline of the ROM update logic.
+ * @author MooingLemur from CX16 community (https://github.com/mooinglemur)
+ * @author Stefan Jakobsson from CX16 community (https://github.com/stefan-b-jakobsson)
+ * @author Sven Van de Velde from CX16 community (https://github.com/FlightControl-User) -- Creation of the original program.
  *
+ * This derived program only handles the ROM chips of a ROM expansion cartridge (ROM1 .. ROM7).
+ * The main CX16 ROM (ROM0), the VERA and the SMC are never touched.
  */
 
 #define __DEBUG  {asm{.byte $db}};
@@ -28,32 +26,21 @@
 
 // These pre-processor directives allow to disable specific ROM flashing functions (for emulator development purposes).
 // Normally they should be all activated.
+// For a "dry run" of the user interface in the emulator, comment out __ROM_CHIP_DETECT (simulated chips)
+// and __ROM_FLASH (no write to any chip).
 #define __INTRO
 
-#define __VERA_CHIP_PROCESS
-#define __SMC_CHIP_PROCESS
 #define __ROM_CHIP_PROCESS
 
-
-#define __VERA_FLASH
-#define __SMC_FLASH
 #define __ROM_FLASH
 
-#define __VERA_CHIP_DETECT
-#define __SMC_CHIP_DETECT
 #define __ROM_CHIP_DETECT
 
-#define __VERA_CHIP_CHECK
-#define __SMC_CHIP_CHECK
 #define __ROM_CHIP_CHECK
 
-#define __VERA_CHIP_FLASH
-#define __SMC_CHIP_FLASH
 #define __ROM_CHIP_FLASH
 
 #define __FLASH_ERROR_DETECT
-
-#define CHIP_640_Y ((unsigned char)34)
 
 // To print the graphics on the vera.
 #define VERA_CHR_SPACE 0x20
@@ -72,15 +59,13 @@
 #define VERA_REV_HL 0xE2
 #define VERA_REV_VL 0xE1
 
-#define CHIP_SMC_X 1
-#define CHIP_SMC_Y 3
-#define CHIP_SMC_W 5
-#define CHIP_VERA_X 9
-#define CHIP_VERA_Y 3
-#define CHIP_VERA_W 8
-#define CHIP_ROM_X 20
+// Layout of the chip panel. One cell per cartridge ROM chip (ROM1 .. ROM7, index 0 is not used).
+// CHIP_CELL_X holds the frame lines: the cell of ROM chip n is between CHIP_CELL_X[n-1] and CHIP_CELL_X[n].
+// CHIP_ROM_X holds the X position of the drawn chip of ROM chip n.
 #define CHIP_ROM_Y 3
 #define CHIP_ROM_W 3
+const unsigned char CHIP_CELL_X[8] = {0, 9, 19, 28, 38, 47, 57, 67};
+const unsigned char CHIP_ROM_X[8]  = {0, 2, 12, 21, 31, 40, 50, 60};
 
 const char PROGRESS_X = 2;
 const char PROGRESS_Y = 32;
@@ -97,3 +82,27 @@ const char PROGRESS_H = 16;
 #define DISPLAY_FR_COLOR LIGHT_BLUE
 #define DISPLAY_CHIP_COLOR BLACK
 #define DISPLAY_PIN_COLOR GREY
+
+// The lowest ROM address that this program may ever write to: ROM chip 1 starts at 0x80000.
+// Everything below belongs to the main CX16 ROM (ROM0) and is never written.
+#define ROM_WRITE_MIN ((unsigned long)0x80000)
+
+// Key codes returned by the KERNAL.
+#define KEY_STOP        0x03
+#define KEY_RETURN      0x0D
+#define KEY_ESC         0x1B
+#define KEY_CRSR_DOWN   0x11
+#define KEY_CRSR_UP     0x91
+// Upper case ASCII values, used after util_fold().
+#define KEY_E           0x45
+#define KEY_N           0x4E
+#define KEY_R           0x52
+#define KEY_S           0x53
+#define KEY_Y           0x59
+
+// File selection.
+#define DIR_MAX_FILES       48      // Maximum amount of .BIN files that can be listed.
+#define DIR_NAME_LEN        32      // Size of one file name slot (31 characters + 0).
+#define DIR_VISIBLE         12      // Amount of files visible in the selection window.
+#define FILE_SKIP           255     // Returned by the selection when the ROM chip is skipped.
+#define ROM_FILE_NAME_LEN   32      // Size of the file name kept for each ROM chip.

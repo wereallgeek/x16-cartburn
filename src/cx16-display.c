@@ -1,40 +1,66 @@
 /**
  * @file cx16-display.c
- * 
- * @author Wavicle from CX16 community (https://gist.github.com/jburks) -- Advice and outline of the ROM update logic & overall support and test assistance of this program.
- * @author MooingLemur from CX16 community (https://github.com/mooinglemur) -- Advice and outline of the main SPI and W25Q16 update logic, and supply of new VERA firmware.
- * @author Stefan Jakobsson from CX16 community (https://github.com/stefan-b-jakobsson) -- Advice and outline of the SMC update logic, SMC firmware and bootloader and creation of SMC firmware.
- * @author Sven Van de Velde from CX16 community (https://github.com/FlightControl-User) -- Creation of this program, under the strong expertise by the people above.
- * 
- * @brief COMMANDER X16 UPDATE TOOL DISPLAY FUNCTIONS
  *
- * @version 3.0
- * @date 2023-10-15
+ * @brief COMMANDER X16 CARTRIDGE BURN UTILITY - DISPLAY FUNCTIONS
  *
- * @copyright Copyright (c) 2023
- *
+ * Derived from the x16-flash update utility (GPL-3.0), see cx16-defines.h for the authors.
  */
 
 #include "cx16-defines.h"
 #include "cx16-globals.h"
+#include "cx16-utils.h"
 #include "cx16-display-text.h"
-#include "cx16-smc.h"
 #include "cx16-rom.h"
 #include "cx16-status.h"
-#include "cx16-w25q16.h"
 
 #pragma code_seg(CodeOverwrite)
 #pragma data_seg(DataOverwrite)
 
 /**
- * @brief 
- * 
- * @param x 
- * @param y 
- * @return unsigned char 
+ * @brief Read the character code displayed at a position of the text screen (layer 1), directly from the VERA.
+ * Replaces cpeekcxy, which does not exist in all KickC versions.
+ *
+ * @param x The column.
+ * @param y The row.
+ * @return unsigned char The screen code at that position.
+ */
+unsigned char display_peek(unsigned char x, unsigned char y) {
+    unsigned char config = *((unsigned char*)0x9F34);   // VERA L1_CONFIG: bits 5-4 are the map width.
+    unsigned char mapbase = *((unsigned char*)0x9F35);  // VERA L1_MAPBASE: bits 7-0 are address bits 16-9.
+
+    // Bytes per map row: 2 bytes per tile, so 64 bytes for 32 tiles, doubled for each width step.
+    unsigned int rowskip = 64;
+    for(unsigned char w = (config >> 4) & 3; w > 0; w--) {
+        rowskip = rowskip + rowskip;
+    }
+    // The offset of the character in the map, using additions only. It always fits in 16 bits.
+    unsigned int offset = (unsigned int)x + (unsigned int)x;
+    for(unsigned char r = y; r > 0; r--) {
+        offset = offset + rowskip;
+    }
+    // The address of the map is mapbase << 9: bits 15-8 are (mapbase << 1), bit 16 is (mapbase >> 7).
+    unsigned int base16 = MAKEWORD((unsigned char)(mapbase << 1), 0);
+    unsigned int sum16 = base16 + offset;
+    unsigned char high = mapbase >> 7;
+    if(sum16 < base16) {
+        high++; // Carry to bit 16.
+    }
+    *((unsigned char*)0x9F25) &= 0xFE;                  // Use data port 0.
+    *((unsigned char*)0x9F20) = (unsigned char)sum16;
+    *((unsigned char*)0x9F21) = BYTE1(sum16);
+    *((unsigned char*)0x9F22) = high & 1;               // No auto increment.
+    return *((unsigned char*)0x9F23);
+}
+
+/**
+ * @brief Return the connection mask of the frame character at a position.
+ *
+ * @param x The column.
+ * @param y The row.
+ * @return unsigned char The mask.
  */
 unsigned char display_frame_maskxy(unsigned char x, unsigned char y) {
-    unsigned char c = cpeekcxy(x, y);
+    unsigned char c = display_peek(x, y);
     switch(c) {
         case 0x70: // DR corner.
             return 0b0110;
@@ -169,7 +195,8 @@ void display_frame(unsigned char x0, unsigned char y0, unsigned char x1, unsigne
 }
 
 /**
- * @brief Create the CX16 update frame for X = 64, Y = 40 positions.
+ * @brief Create the cartridge burn frame for X = 64, Y = 40 positions.
+ * The chip panel has one cell for each cartridge ROM chip (ROM1 .. ROM7).
  */
 void display_frame_draw() {
     textcolor(DISPLAY_FR_COLOR);
@@ -181,16 +208,9 @@ void display_frame_draw() {
     display_frame(0, 2, 67, 14);
 
     // Chipset areas
-    display_frame(0, 2, 8, 14);
-    display_frame(8, 2, 19, 14);
-    display_frame(19, 2, 25, 14);
-    display_frame(25, 2, 31, 14);
-    display_frame(31, 2, 37, 14);
-    display_frame(37, 2, 43, 14);
-    display_frame(43, 2, 49, 14);
-    display_frame(49, 2, 55, 14);
-    display_frame(55, 2, 61, 14);
-    display_frame(61, 2, 67, 14);
+    for(unsigned char r = 1; r < 8; r++) {
+        display_frame(CHIP_CELL_X[r-1], 2, CHIP_CELL_X[r], 14);
+    }
 
     // Progress area
     display_frame(0, 14, 67, PROGRESS_Y-5);
@@ -199,15 +219,14 @@ void display_frame_draw() {
 
     textcolor(DISPLAY_FG_COLOR);
 }
-
 /**
  * @brief Initialize the display and size the borders for 64 characters horizontally.
  */
 void display_frame_init_64() {
     vera_display_set_border_color(BLUE);
-    cx16_k_screen_set_mode(0);  // Default 80 columns mode.
+    util_screen_set_mode(0);  // Default 80 columns mode.
     screenlayer1(); // Reset the screen layer values for conio.
-    cx16_k_screen_set_charset(3, (char *)0);  // Lower case characters.
+    util_screen_set_charset(3);  // Lower case characters.
     vera_display_set_hstart(11);  // Set border.
     vera_display_set_hstop(147);  // Set border.
     vera_display_set_vstart(19);  // Set border.
@@ -230,11 +249,6 @@ void display_frame_init_64() {
 void display_frame_title(unsigned char* title_text) {
     gotoxy(2, 1);
     printf("%-65s", title_text);
-}
-
-void display_info_SMC_bootloader() {
-    gotoxy(48,1);
-    printf("SMC BOOTLOADER: %u", smc_bootloader);
 }
 
 #pragma code_seg(Code)
@@ -361,75 +375,36 @@ void display_print_chip(unsigned char x, unsigned char y, unsigned char w, unsig
 
 
 /**
- * @brief Print SMC led above the SMC chip.
- * 
- * @param c Led color
- */
-void display_smc_led(unsigned char c) {
-    display_chip_led(CHIP_SMC_X+1, CHIP_SMC_Y, CHIP_SMC_W, c);
-    display_info_led(INFO_X-2, INFO_Y, c);
-}
-
-void display_chip_smc() {
-    display_smc_led(DISPLAY_PIN_COLOR);
-    display_print_chip(CHIP_SMC_X, CHIP_SMC_Y+2, CHIP_SMC_W, "SMC     ");
-}
-
-/**
- * @brief Print VERA led above the VERA chip.
- * 
- * @param c Led color
- */
-void display_vera_led(unsigned char c) {
-    display_chip_led(CHIP_VERA_X+1, CHIP_VERA_Y, CHIP_VERA_W, c);
-    display_info_led(INFO_X-2, INFO_Y+1, c);
-}
-
-void display_chip_vera() {
-    display_vera_led(DISPLAY_PIN_COLOR);
-    display_print_chip(CHIP_VERA_X, CHIP_VERA_Y+2, CHIP_VERA_W, "VERA     ");
-}
-
-/**
  * @brief Print ROM led above the ROM chip.
- * 
- * @param chip ROM chip number (0 is main rom chip of CX16)
+ *
+ * @param chip ROM chip number on the cartridge, 1 to 7.
  * @param c Led color
  */
 void display_rom_led(unsigned char chip, unsigned char c) {
-    display_chip_led(CHIP_ROM_X+chip*6+1, CHIP_ROM_Y, CHIP_ROM_W, c);
-    display_info_led(INFO_X-2, INFO_Y+chip+2, c);
+    display_chip_led(CHIP_ROM_X[chip]+1, CHIP_ROM_Y, CHIP_ROM_W, c);
+    display_info_led(INFO_X-2, INFO_Y+chip-1, c);
 }
 
 /**
- * @brief Print all ROM chips.
- * 
+ * @brief Print all cartridge ROM chips (ROM1 .. ROM7). The main CX16 ROM is not shown.
+ *
  */
 void display_chip_rom() {
 
     char rom[16];
-    for (unsigned char r = 0; r < 8; r++) {
-        strcpy(rom, "ROM  ");
-        strcat(rom, rom_size_strings[r]);
-        if(r) {
-            *(rom+3) = r+'0';
+    for (unsigned char r = 1; r < 8; r++) {
+        // Build the vertical chip text "ROMn 512" without the string library.
+        rom[0] = 'R'; rom[1] = 'O'; rom[2] = 'M'; rom[3] = r+'0'; rom[4] = ' ';
+        unsigned char* size_string = rom_size_strings[r];
+        unsigned char k = 0;
+        while(size_string[k] != 0 && k < 8) {
+            rom[5+k] = size_string[k];
+            k++;
         }
+        rom[5+k] = 0;
         display_rom_led(r, DISPLAY_PIN_COLOR);
-        display_print_chip(CHIP_ROM_X+r*6, CHIP_ROM_Y+2, CHIP_ROM_W, rom);
+        display_print_chip(CHIP_ROM_X[r], CHIP_ROM_Y+2, CHIP_ROM_W, rom);
     }
-}
-
-/**
- * @brief Print the I2C address, which needs a standard format.
- * 
- * @param bram_bank The RAM bank from where the I2C is flashed.
- * @param bram_ptr The RAM pointer address from where the I2C is flashed.
- * @param i2c_address The I2C address where the I2C is flashed.
- */
-void print_i2c_address(bram_bank_t bram_bank, bram_ptr_t bram_ptr, unsigned int i2c_address) {
-    textcolor(DISPLAY_FG_COLOR);
-    gotoxy(43, 1);
-    printf("ram = %2x/%4p, i2c = %4x", bram_bank, bram_ptr, i2c_address);
 }
 
 /**
@@ -454,7 +429,7 @@ void display_progress_clear() {
 
 /**
  * @brief Print one line of text in the progress frame at a line position.
- * 
+ *
  * @param line The start line, counting from 0.
  * @param text The text to be displayed.
  */
@@ -464,7 +439,7 @@ void display_progress_line(unsigned char line, unsigned char* text) {
 
 /**
  * @brief Print a block of text within the progress frame with a count of lines.
- * 
+ *
  * @param text A pointer to an array of strings to be displayed (char**).
  * @param lines The amount of lines to be displayed, starting from the top of the progress frame.
  */
@@ -478,7 +453,7 @@ void display_progress_text(unsigned char** text, unsigned char lines) {
 
 /**
  * @brief Print the progress at the action frame, which is the first line.
- * 
+ *
  * @param info_text The progress text to be displayed.
  */
 void display_action_progress(unsigned char* info_text) {
@@ -492,7 +467,7 @@ void display_action_progress(unsigned char* info_text) {
 
 /**
  * @brief Print an info line at the action frame, which is the second line.
- * 
+ *
  * @param info_text The info text to be displayed.
  */
 void display_action_text(unsigned char* info_text) {
@@ -506,96 +481,40 @@ void display_action_text(unsigned char* info_text) {
 
 /**
  * @brief Display the title in the info pane.
- * 
+ *
  */
 void display_info_title() {
-    cputsxy(INFO_X-2, INFO_Y-2, "# Chip Status    Type   Curr. Release Update Info");
+    cputsxy(INFO_X-2, INFO_Y-2, "# Chip Status    Type   Capacity      Update Info");
     cputsxy(INFO_X-2, INFO_Y-1, "- ---- --------- ------ ------------- --------------------------");
 }
 
 
 /**
- * @brief Display the SMC status in the info frame.
- * 
- * @param status The STATUS_ 
- * 
- * @remark The smc_booloader is a global variable. 
- */
-void display_info_smc(unsigned char info_status, unsigned char* info_text) {
-    unsigned char x = wherex(); unsigned char y = wherey();
-    status_smc = info_status;
-    display_smc_led(status_color[info_status]);
-    gotoxy(INFO_X, INFO_Y);
-    printf("SMC  %-9s ATTiny %-8s ", status_text[info_status], smc_version_text);
-    if(info_text) {
-        gotoxy(INFO_X+64-28, INFO_Y);
-        printf("%-25s", info_text);
-    }
-    gotoxy(x, y);
-}
-
-
-/**
- * @brief Display the VERA status at the info frame.
- * 
- * @param info_status The STATUS_ 
- */
-void display_info_vera(unsigned char info_status, unsigned char* info_text) {
-    unsigned char x = wherex(); unsigned char y = wherey();
-    status_vera = info_status;
-    display_vera_led(status_color[info_status]);
-    gotoxy(INFO_X, INFO_Y+1);
-    printf("VERA %-9s W25Q16 %s", status_text[info_status], vera_version_text);
-    if(info_text) {
-        gotoxy(INFO_X+64-28, INFO_Y+1);
-        printf("%-25s", info_text);
-    }
-    gotoxy(x, y);
-}
-
-
-/**
- * @brief Display the ROM status of a specific rom chip. 
- * 
- * @param rom_chip The ROM chip, 0 is the main CX16 ROM chip, maximum 7 ROMs.
+ * @brief Display the ROM status of a specific cartridge rom chip.
+ *
+ * @param rom_chip The ROM chip, 1 to 7. Chip 0 (main CX16 ROM) is never displayed.
  * @param info_status The status.
  * @param info_text The status text.
  */
 void display_info_rom(unsigned char rom_chip, unsigned char info_status, unsigned char* info_text) {
+    if(rom_chip == 0) {
+        return;
+    }
     unsigned char x = wherex(); unsigned char y = wherey();
+    char capacity[13];
+    capacity[0] = 0;
+    if(rom_device_ids[rom_chip] != UNKNOWN) {
+        sprintf(capacity, "%sKB", rom_size_strings[rom_chip]);
+    }
     status_rom[rom_chip] = info_status;
     display_rom_led(rom_chip, status_color[info_status]);
-    gotoxy(INFO_X, INFO_Y+rom_chip+2);
-    printf("ROM%u %-9s %-6s %-13s ", rom_chip, status_text[info_status], rom_device_names[rom_chip], &rom_release_text[rom_chip*13]);
+    gotoxy(INFO_X, INFO_Y+rom_chip-1);
+    printf("ROM%u %-9s %-6s %-13s ", rom_chip, status_text[info_status], rom_device_names[rom_chip], capacity);
     if(info_text) {
-        gotoxy(INFO_X+64-28, INFO_Y+rom_chip+2);
+        gotoxy(INFO_X+64-28, INFO_Y+rom_chip-1);
         printf("%-25s", info_text);
     }
     gotoxy(x,y);
-}
-
-
-/**
- * @brief Display all the ROM statuses.
- * 
- * @param info_status The status.
- * @param info_text The status text.
- */
-void display_info_roms(unsigned char info_status, unsigned char* info_text) {
-    for(unsigned char rom_chip=0; rom_chip<8; rom_chip++) {
-        display_info_rom(rom_chip, info_status, info_text);
-    }
-}
-
-
-/**
- * @brief Display the ROM status of the main CX16 ROM chip.
- * 
- * @param info_status The status.
- * @param info_text The status text.
- */
-void display_info_cx16_rom(unsigned char info_status, unsigned char* info_text) {
-    display_info_rom(0, info_status, info_text);
 }
 
 void display_action_text_reading(unsigned char* action, unsigned char* file, unsigned long bytes, unsigned long size, bram_bank_t bram_bank, bram_ptr_t bram_ptr) {
