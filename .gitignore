@@ -1,2 +1,25 @@
+# --- Original x16-flash rules ---
 target/**
 .logs
+
+# --- KickC build output ---
+/build/
+*.prg
+*.PRG
+*.klog
+*.log
+*.sym
+*.vice-mon-list
+*.ld.tmp
+
+# --- Editors and IDEs ---
+.vscode/
+.idea/
+*.code-workspace
+*.swp
+*~
+
+# --- OS junk ---
+Thumbs.db
+desktop.ini
+.DS_Store
